@@ -144,7 +144,7 @@ import com.android.systemui.util.ListenerSet;
 import com.android.systemui.util.state.DownstreamObservableState;
 import com.android.systemui.util.state.ObservableState;
 
-import com.android.systemui.applocker.AxAppLockerHelper;
+import com.axion.applocker.AxAppLockerHelper;
 import android.service.notification.StatusBarNotification;
 
 import com.google.errorprone.annotations.CompileTimeConstant;

@@ -635,16 +635,16 @@ public class SettingsProvider extends ContentProvider {
                 || callingPackage.startsWith("com.google.android.")) {
             return null;
         }
-        
+
         String settings = null;
         try {
             AxSandboxManager sandboxManager =
                     getContext().getSystemService(AxSandboxManager.class);
             if (sandboxManager != null) {
-                settings = sandboxManager.getSpoofedSetting(callingPackage, name);
+                settings = sandboxManager.getSpoofedSetting(callingPackage, name, UserHandle.getCallingUserId());
             }
         } catch (Exception e) {}
-        
+
         return settings;
     }
 
@@ -5878,7 +5878,7 @@ public class SettingsProvider extends ContentProvider {
                     if (magnificationCapabilities.isNull()) {
                         final int capability =
                                 supportMagnificationArea ? resources.getInteger(
-                                        R.integer.def_accessibility_magnification_capabilities) 
+                                        R.integer.def_accessibility_magnification_capabilities)
                                         : Secure.ACCESSIBILITY_MAGNIFICATION_MODE_FULLSCREEN;
                         secureSettings.insertSettingLocked(
                                 Secure.ACCESSIBILITY_MAGNIFICATION_CAPABILITY,

@@ -27,11 +27,8 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.TestApi;
 import android.annotation.UiThread;
-import android.app.ActivityThread;
-import android.app.Application;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.res.AssetManager;
-import android.content.res.Resources;
 import android.graphics.fonts.Font;
 import android.graphics.fonts.FontFamily;
 import android.graphics.fonts.FontStyle;
@@ -979,18 +976,32 @@ public class Typeface {
          */
         public @NonNull Typeface build() {
             final int userFallbackSize = mFamilies.size();
+            final int weight = mStyle == null ? 400 : mStyle.getWeight();
+            final int italic =
+                    (mStyle == null || mStyle.getSlant() == FontStyle.FONT_SLANT_UPRIGHT) ?  0 : 1;
+            final Font firstFont = !mFamilies.isEmpty() && mFamilies.get(0).getSize() > 0
+                    ? mFamilies.get(0).getFont(0) : null;
+            final Typeface override =
+                    FontController.getBundledFontOverride(firstFont, weight, italic == 1);
+            if (override != null) {
+                return override;
+            }
+
             final Typeface fallbackTypeface = getSystemDefaultTypeface(mFallbackName);
             final long[] ptrArray = new long[userFallbackSize];
             for (int i = 0; i < userFallbackSize; ++i) {
                 ptrArray[i] = mFamilies.get(i).getNativePtr();
             }
-            final int weight = mStyle == null ? 400 : mStyle.getWeight();
-            final int italic =
-                    (mStyle == null || mStyle.getSlant() == FontStyle.FONT_SLANT_UPRIGHT) ?  0 : 1;
             return new Typeface(nativeCreateFromArray(
                     ptrArray, fallbackTypeface.getNativeInstance(), weight, italic), null);
         }
     }
+
+    private static final String VARIABLE_FAMILY_PREFIX = "variable-";
+
+    // The families the variable-* families point to, or null to use them as defined.
+    private static volatile String sVariableHeadlineFamily;
+    private static volatile String sVariableBodyFamily;
 
     /**
      * Create a typeface object given a family name, and option style information.
@@ -1393,10 +1404,64 @@ public class Typeface {
         return tf == null ? getSystemDefaultTypeface(familyName) : tf;
     }
 
+    /**
+     * Returns the system typeface registered under the given name, or null if there is none.
+     * Unlike {@link #getSystemDefaultTypeface(String)} this never substitutes
+     * {@link #DEFAULT}, so a caller can tell a missing family from the default font.
+     *
+     * @hide
+     */
+    @Nullable
+    public static Typeface getSystemTypeface(@Nullable String familyName) {
+        if (familyName == null) {
+            return null;
+        }
+        synchronized (SYSTEM_FONT_MAP_LOCK) {
+            return sSystemFontMap.get(familyName);
+        }
+    }
+
     /** @hide */
     public static Typeface getSystemDefaultTypeface(@NonNull String familyName) {
         Typeface tf = sSystemFontMap.get(familyName);
+        if (familyName != null && familyName.startsWith(VARIABLE_FAMILY_PREFIX)) {
+            final Typeface selected = getSelectedTypeface(familyName, tf);
+            if (selected != null) {
+                return selected;
+            }
+        }
         return tf == null ? Typeface.DEFAULT : tf;
+    }
+
+    /**
+     * Points the Material 3 Expressive {@code variable-*} families at the families of the
+     * selected font, keeping their weights. The display, headline and title families follow
+     * {@code headlineFamily}, and the body and label families follow {@code bodyFamily}.
+     * Passing null for both uses the {@code variable-*} families as defined.
+     *
+     * @hide
+     */
+    public static void setVariableFontFamilies(@Nullable String headlineFamily,
+            @Nullable String bodyFamily) {
+        sVariableHeadlineFamily = headlineFamily;
+        sVariableBodyFamily = bodyFamily;
+    }
+
+    @Nullable
+    private static Typeface getSelectedTypeface(@NonNull String familyName,
+            @Nullable Typeface variable) {
+        final String role = familyName.substring(VARIABLE_FAMILY_PREFIX.length());
+        final String selectedFamily = role.startsWith("body") || role.startsWith("label")
+                ? sVariableBodyFamily : sVariableHeadlineFamily;
+        if (selectedFamily == null) {
+            return null;
+        }
+        final Typeface selected = sSystemFontMap.get(selectedFamily);
+        if (selected == null) {
+            return null;
+        }
+        final int weight = variable != null ? variable.getWeight() : FontStyle.FONT_WEIGHT_NORMAL;
+        return create(selected, weight, false);
     }
 
     /** @hide */
@@ -1618,14 +1683,75 @@ public class Typeface {
         Typeface tfItalic = create(tf, ITALIC);
         Typeface tfItalicBold = create(tf, BOLD_ITALIC);
 
-        nativeForceSetStaticFinalField("DEFAULT", tf);
-        nativeForceSetStaticFinalField("DEFAULT_BOLD", tfBold);
-        nativeForceSetStaticFinalField("SANS_SERIF", tf);
-
         changeDefaultFontForTest(
                 Arrays.asList(
                         tf, tfBold, tfItalic, tfItalicBold),
                 Arrays.asList(tf, Typeface.SERIF, Typeface.MONOSPACE));
+
+        if (FontController.isDefaultFont(fontFamily)) {
+            retargetStaticDefaults(null, null);
+        } else {
+            retargetStaticDefaults(tf, tfBold);
+        }
+    }
+
+    private static Typeface sOriginalDefault;
+    private static Typeface sOriginalDefaultBold;
+
+    @Nullable
+    private static Typeface resolveConcrete(@Nullable Typeface t) {
+        while (t != null && t.mPendingTypeface != null) {
+            final Typeface next = t.mPendingTypeface.get();
+            if (next == null || next == t) {
+                return null;
+            }
+            t = next;
+        }
+        return t;
+    }
+
+    private void retargetPendingTypeface(@Nullable Typeface target) {
+        if (mPendingTypeface == null) {
+            return;
+        }
+        final Typeface concrete = resolveConcrete(target);
+        if (concrete == null || concrete == this || concrete.mPendingTypeface != null) {
+            return;
+        }
+        mPendingTypeface.set(concrete);
+    }
+
+    private static void retargetStaticDefaults(@Nullable Typeface regular,
+            @Nullable Typeface bold) {
+        synchronized (SYSTEM_FONT_MAP_LOCK) {
+            if (sOriginalDefault == null) {
+                sOriginalDefault = resolveConcrete(DEFAULT);
+            }
+            if (sOriginalDefaultBold == null) {
+                sOriginalDefaultBold = resolveConcrete(DEFAULT_BOLD);
+            }
+            if (sOriginalDefault == null || sOriginalDefaultBold == null) {
+                return;
+            }
+            final Typeface newRegular = regular != null ? regular : sOriginalDefault;
+            final Typeface newBold = bold != null ? bold : sOriginalDefaultBold;
+            if (Flags.doNotOverwriteStaticFinalField()) {
+                DEFAULT.retargetPendingTypeface(newRegular);
+                if (SANS_SERIF != DEFAULT) {
+                    SANS_SERIF.retargetPendingTypeface(newRegular);
+                }
+                DEFAULT_BOLD.retargetPendingTypeface(newBold);
+            } else {
+                final Typeface concreteRegular = resolveConcrete(newRegular);
+                final Typeface concreteBold = resolveConcrete(newBold);
+                if (concreteRegular == null || concreteBold == null) {
+                    return;
+                }
+                nativeForceSetStaticFinalField("DEFAULT", concreteRegular);
+                nativeForceSetStaticFinalField("SANS_SERIF", concreteRegular);
+                nativeForceSetStaticFinalField("DEFAULT_BOLD", concreteBold);
+            }
+        }
     }
 
     /** @hide */

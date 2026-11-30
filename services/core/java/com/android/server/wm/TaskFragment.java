@@ -1639,6 +1639,9 @@ class TaskFragment extends WindowContainer<WindowContainer> {
             pausing |= startPausing(mTaskSupervisor.mUserLeaving, false /* uiSleeping */,
                     next, "resumeTopActivity");
         }
+        if (AxSandboxService.get().checkLockApp(prev, next)) {
+            return true;
+        }
         if (pausing) {
             ProtoLog.v(WM_DEBUG_STATES, "resumeTopActivity: Skip resume: need to"
                     + " start pausing");
