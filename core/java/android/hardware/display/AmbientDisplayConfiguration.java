@@ -314,6 +314,20 @@ public class AmbientDisplayConfiguration {
     }
 
     private boolean alwaysOnChargingEnabled(int user) {
+        // The "always-on while charging" shortcut must respect the same hardware
+        // capability gate as alwaysOnEnabledSetting(). Without this it bypasses
+        // config_dozeAlwaysOnDisplayAvailable entirely: a device that declares no AOD
+        // still enters the AOD doze state as soon as DOZE_ON_CHARGE is set and the
+        // battery is charging. On a panel without DOZE/DOZE_SUSPEND support SystemUI
+        // rewrites that state to STATE_ON/STATE_ON_SUSPEND
+        // (SystemUI/src/com/android/systemui/doze/DozeScreenStatePreventingAdapter.java),
+        // which is a powered panel at 0 brightness holding the display suspend blocker -
+        // i.e. a device that never suspends while "off" (device_samsung_a30s#13).
+        // Behaviour is unchanged on every device where AOD is actually available, since
+        // alwaysOnAvailable() is true there.
+        if (!alwaysOnAvailable()) {
+            return false;
+        }
         if (alwaysOnChargingEnabledSetting(user)) {
             final Intent intent = mContext.registerReceiver(null, sIntentFilter, Context.RECEIVER_NOT_EXPORTED);
             if (intent != null) {

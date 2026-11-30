@@ -587,11 +587,13 @@ public class AuthController implements
      */
     public boolean onAodGesture() {
         final Point location = getUdfpsLocation();
-        if (mUdfpsController == null || location == null) {
+        if (location == null) {
             return false;
         }
         final float radius = getUdfpsRadius();
-        mUdfpsController.onAodInterrupt(location.x, location.y, radius, radius);
+        // Route through the public entry point so the null-controller check lives
+        // in exactly one place.
+        onAodInterrupt(location.x, location.y, radius, radius);
         return true;
     }
 
