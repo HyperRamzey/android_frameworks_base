@@ -1174,13 +1174,15 @@ public final class NotificationPanelViewController implements
     }
 
     private Rect calculateGestureExclusionRect() {
-        Rect exclusionRect = null;
-        Region touchableRegion = mShadeTouchableRegionManager.calculateTouchableRegion();
-        if (isFullyCollapsed() && touchableRegion != null) {
-            // Note: The manager also calculates the non-pinned touchable region
-            exclusionRect = touchableRegion.getBounds();
+        // The exclusion rect is empty for every expansion fraction above zero, and this is called
+        // from onHeightUpdated() on every expansion frame. Bail out before recomputing the
+        // touchable region, whose result would only be discarded.
+        if (!isFullyCollapsed()) {
+            return EMPTY_RECT;
         }
-        return exclusionRect != null ? exclusionRect : EMPTY_RECT;
+        Region touchableRegion = mShadeTouchableRegionManager.calculateTouchableRegion();
+        // Note: The manager also calculates the non-pinned touchable region
+        return touchableRegion != null ? touchableRegion.getBounds() : EMPTY_RECT;
     }
 
     private void setIsFullWidth(boolean isFullWidth) {

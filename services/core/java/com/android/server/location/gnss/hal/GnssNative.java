@@ -527,22 +527,37 @@ public class GnssNative {
      * no more callbacks can be added or set. Must only be called once.
      */
     public void register() {
+        register(Runnable::run);
+    }
+
+    /**
+     * Registers with the HAL and allows callbacks to begin, but performs the potentially blocking
+     * chipset initialization on {@code initExecutor} instead of the calling thread. Must only be
+     * called once.
+     *
+     * <p>The executor must dispatch tasks on the same serial thread that dispatches GNSS provider
+     * start requests, otherwise the provider may try to start before the chipset has been
+     * initialized. The foreground thread meets this requirement, and is what the system server
+     * uses so that a slow vendor HAL service can never block the system server main thread.
+     */
+    public void register(Executor initExecutor) {
         Preconditions.checkState(!mRegistered);
         mRegistered = true;
 
-        initializeGnss(false);
-        Log.i(TAG, "gnss hal started");
+        mTopFlags = 0;
+        mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ false);
 
-        for (int i = 0; i < mBaseCallbacks.length; i++) {
-            mBaseCallbacks[i].onHalStarted();
-        }
+        initExecutor.execute(() -> {
+            initializeChipset();
+            Log.i(TAG, "gnss hal started");
+
+            for (int i = 0; i < mBaseCallbacks.length; i++) {
+                mBaseCallbacks[i].onHalStarted();
+            }
+        });
     }
 
-    private void initializeGnss(boolean restart) {
-        Preconditions.checkState(mRegistered);
-        mTopFlags = 0;
-        mGnssHal.initOnce(GnssNative.this, restart);
-
+    private void initializeChipset() {
         // gnss chipset appears to require an init/cleanup cycle on startup in order to properly
         // initialize - undocumented and no idea why this is the case
         if (mGnssHal.init()) {
@@ -1094,7 +1109,12 @@ public class GnssNative {
 
     @VisibleForTesting
     void restartHal() {
-        initializeGnss(true);
+        Preconditions.checkState(mRegistered);
+
+        mTopFlags = 0;
+        mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ true);
+        initializeChipset();
+
         Log.e(TAG, "gnss hal restarted");
 
         for (int i = 0; i < mBaseCallbacks.length; i++) {

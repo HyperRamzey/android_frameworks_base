@@ -23,7 +23,6 @@ import static android.os.ParcelFileDescriptor.MODE_READ_WRITE;
 import static android.os.ParcelFileDescriptor.MODE_TRUNCATE;
 import static android.os.ParcelFileDescriptor.MODE_WRITE_ONLY;
 import static android.system.OsConstants.EINVAL;
-import static android.system.OsConstants.EIO;
 import static android.system.OsConstants.ENOSYS;
 import static android.system.OsConstants.F_OK;
 import static android.system.OsConstants.O_ACCMODE;
@@ -479,7 +478,18 @@ public final class FileUtils {
                 } else if (S_ISFIFO(st_in.st_mode) || S_ISFIFO(st_out.st_mode)) {
                     return copyInternalSplice(in, out, count, signal, executor, listener);
                 } else if (S_ISSOCK(st_in.st_mode) || S_ISSOCK(st_out.st_mode)) {
-                    return copyInternalSpliceSocket(in, out, count, signal, executor, listener);
+                    // Do not splice out of a socket on kernel 4.4: the fill splice
+                    // (socket -> 64 KiB pipe) blocks in splice_to_pipe() once the
+                    // pipe is full, and the same thread is also the only drainer,
+                    // so the copy deadlocks for any payload larger than the pipe.
+                    // adbd exposes the shell's stdin as an AF_UNIX socket, so this
+                    // is the path behind `pm install -S` / adb streamed install: a
+                    // 34 KiB APK succeeded, a 59 MiB one left system_server parked
+                    // in pipe_wait with the stage file preallocated but never
+                    // filled (measured 2026-12-10). A userspace copy reads the
+                    // same socket without splicing.
+                    return copyInternalUserspace(in, out, count, signal, executor,
+                            listener);
                 }
             } catch (ErrnoException e) {
                 throw e.rethrowAsIOException();
@@ -528,90 +538,6 @@ public final class FileUtils {
             executor.execute(() -> {
                 listener.onProgress(progressSnapshot);
             });
-        }
-        return progress;
-    }
-    /**
-     * Requires one of input or output to be a socket file.
-     *
-     * @hide
-     */
-    @VisibleForTesting
-    public static long copyInternalSpliceSocket(FileDescriptor in, FileDescriptor out, long count,
-            CancellationSignal signal, Executor executor, ProgressListener listener)
-            throws ErrnoException {
-        long progress = 0;
-        long checkpoint = 0;
-        long countToRead = count;
-        long countInPipe = 0;
-        long t;
-
-        FileDescriptor[] pipes = Os.pipe();
-        try {
-            while (countToRead > 0 || countInPipe > 0) {
-                if (countToRead > 0) {
-                    t = Os.splice(in, null, pipes[1], null, Math.min(countToRead, COPY_CHECKPOINT_BYTES),
-                                SPLICE_F_MOVE | SPLICE_F_MORE);
-                    if (t < 0) {
-                        // splice error
-                        Slog.e(TAG, "splice error, fdIn --> pipe, copy size:" + count +
-                            ", copied:" + progress +
-                            ", read:" + (count - countToRead) +
-                            ", in pipe:" + countInPipe);
-                        break;
-                    } else if (t == 0) {
-                        // end of input, input count larger than real size
-                        Slog.w(TAG, "Reached the end of the input file. The size to be copied exceeds the actual size, copy size:" + count +
-                            ", copied:" + progress +
-                            ", read:" + (count - countToRead) +
-                            ", in pipe:" + countInPipe);
-                        countToRead = 0;
-                    } else {
-                        countInPipe += t;
-                        countToRead -= t;
-                    }
-                }
-
-                if (countInPipe > 0) {
-                    t = Os.splice(pipes[0], null, out, null, Math.min(countInPipe, COPY_CHECKPOINT_BYTES),
-                                SPLICE_F_MOVE | SPLICE_F_MORE);
-                    // The data is already in the pipeline, so the return value will not be zero.
-                    // If it is 0, it means an error has occurred. So here use t<=0.
-                    if (t <= 0) {
-                        Slog.e(TAG, "splice error, pipe --> fdOut, copy size:" + count +
-                            ", copied:" + progress +
-                            ", read:" + (count - countToRead) +
-                            ", in pipe: " + countInPipe);
-                        throw new ErrnoException("splice, pipe --> fdOut", EIO);
-                    } else {
-                        progress += t;
-                        checkpoint += t;
-                        countInPipe -= t;
-                    }
-                }
-
-                if (checkpoint >= COPY_CHECKPOINT_BYTES) {
-                    if (signal != null) {
-                        signal.throwIfCanceled();
-                    }
-                    if (executor != null && listener != null) {
-                        final long progressSnapshot = progress;
-                        executor.execute(() -> {
-                            listener.onProgress(progressSnapshot);
-                        });
-                    }
-                    checkpoint = 0;
-                }
-            }
-            if (executor != null && listener != null) {
-                final long progressSnapshot = progress;
-                executor.execute(() -> {
-                    listener.onProgress(progressSnapshot);
-                });
-            }
-        } finally {
-            Os.close(pipes[0]);
-            Os.close(pipes[1]);
         }
         return progress;
     }
