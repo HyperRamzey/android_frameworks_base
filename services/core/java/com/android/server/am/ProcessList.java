@@ -1109,6 +1109,55 @@ public final class ProcessList implements ProcessStateController.ProcessLruUpdat
             }
         }
 
+        // Honor device-configured ro.lmk.minfree_levels (<pages>:<adj>,...) when present,
+        // so both userspace lmkd and in-kernel lowmemorykiller receive the exact tuned table
+        // via LMK_TARGET without post-boot overwrite races.
+        final String customMinfreeLevels = SystemProperties.get("ro.lmk.minfree_levels", "");
+        if (!customMinfreeLevels.isEmpty()) {
+            final String[] pairs = customMinfreeLevels.split(",");
+            if (pairs.length == mOomAdj.length) {
+                final int[] parsedKb = new int[mOomAdj.length];
+                final int[] parsedAdj = new int[mOomAdj.length];
+                int prevPages = -1;
+                boolean valid = true;
+                for (int i = 0; i < pairs.length; i++) {
+                    final String[] kv = pairs[i].trim().split(":");
+                    if (kv.length != 2) {
+                        valid = false;
+                        break;
+                    }
+                    try {
+                        final int pages = Integer.parseInt(kv[0].trim());
+                        final int adj = Integer.parseInt(kv[1].trim());
+                        final long kb = ((long) pages * PAGE_SIZE) / 1024L;
+                        if (pages < 0 || kb > Integer.MAX_VALUE
+                                || (i > 0 && (pages < prevPages || adj <= parsedAdj[i - 1]))) {
+                            valid = false;
+                            break;
+                        }
+                        prevPages = pages;
+                        parsedKb[i] = (int) kb;
+                        parsedAdj[i] = adj;
+                    } catch (NumberFormatException e) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) {
+                    for (int i = 0; i < mOomAdj.length; i++) {
+                        mOomMinFree[i] = parsedKb[i];
+                        mOomAdj[i] = parsedAdj[i];
+                    }
+                } else {
+                    Slog.w(TAG, "Ignoring malformed ro.lmk.minfree_levels: "
+                            + customMinfreeLevels);
+                }
+            } else {
+                Slog.w(TAG, "Ignoring ro.lmk.minfree_levels with wrong slot count: "
+                        + customMinfreeLevels);
+            }
+        }
+
         // The maximum size we will restore a process from cached to background, when under
         // memory duress, is 1/3 the size we have reserved for kernel caches and other overhead
         // before killing background processes.

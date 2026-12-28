@@ -81,8 +81,14 @@ public class ScreenDecorationsUtils {
     }
 
     static float getPhysicalPixelDisplaySizeRatio(Context context) {
+        // Same as getWindowCornerRadius(): callers may pass a non-UI context.
+        // Backported from Shaheddan/android_device_samsung_exynos7885-common@b0efcffd.
+        final Display display = context.getDisplayNoVerify();
+        if (display == null) {
+            return 1f;
+        }
         DisplayInfo displayInfo = new DisplayInfo();
-        context.getDisplay().getDisplayInfo(displayInfo);
+        display.getDisplayInfo(displayInfo);
         final Display.Mode maxDisplayMode =
                 DisplayUtils.getMaximumResolutionDisplayMode(displayInfo.supportedModes);
         if (maxDisplayMode == null) {
