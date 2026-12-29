@@ -24,6 +24,7 @@ import android.util.Log;
 import android.util.Slog;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.security.VerityUtils;
 import com.android.server.security.FileIntegrity;
 
 import libcore.io.IoUtils;
@@ -151,14 +152,16 @@ final class ResilientAtomicFile implements Closeable {
                 finalizeOutStream(reserveOutStream);
             }
 
-            if (doFsVerity) {
+            if (doFsVerity && VerityUtils.isFsVeritySupported()) {
                 // Protect both main and reserve using fs-verity.
                 try (ParcelFileDescriptor mainPfd = ParcelFileDescriptor.dup(mainInStream.getFD());
                      ParcelFileDescriptor copyPfd = ParcelFileDescriptor.dup(reserveInStream.getFD())) {
                     FileIntegrity.setUpFsVerity(mainPfd);
                     FileIntegrity.setUpFsVerity(copyPfd);
                 } catch (IOException e) {
-                    Slog.e(LOG_TAG, "Failed to verity-protect " + mDebugName, e);
+                    if (VerityUtils.isFsVeritySupported()) {
+                        Slog.e(LOG_TAG, "Failed to verity-protect " + mDebugName, e);
+                    }
                 }
             }
         } catch (IOException e) {

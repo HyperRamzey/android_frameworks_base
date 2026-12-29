@@ -55,8 +55,25 @@ public abstract class VerityUtils {
     /** SHA256 hash size. */
     private static final int HASH_SIZE_BYTES = 32;
 
+    private static volatile boolean sFsVerityUnsupported = false;
+
+    private static boolean isUnsupportedErrno(int errno) {
+        return errno == OsConstants.ENOTTY
+                || errno == OsConstants.EOPNOTSUPP
+                || errno == OsConstants.ENOSYS;
+    }
+
+    private static void markFsVerityUnsupported(int errno) {
+        if (!sFsVerityUnsupported) {
+            sFsVerityUnsupported = true;
+            Slog.i(TAG, "fs-verity not supported by kernel/filesystem (errno=" + errno
+                    + "); disabling fs-verity");
+        }
+    }
+
     public static boolean isFsVeritySupported() {
-        return Build.VERSION.DEVICE_INITIAL_SDK_INT >= Build.VERSION_CODES.R;
+        return !sFsVerityUnsupported
+                && Build.VERSION.DEVICE_INITIAL_SDK_INT >= Build.VERSION_CODES.R;
     }
 
     /**
@@ -65,7 +82,11 @@ public abstract class VerityUtils {
      * @return 0 on success, otherwise a positive errno
      */
     public static int enableFsverity(@NonNull String filePath) {
-        return enableFsverityNative(filePath);
+        int errno = enableFsverityNative(filePath);
+        if (errno != 0 && isUnsupportedErrno(errno)) {
+            markFsVerityUnsupported(errno);
+        }
+        return errno;
     }
 
     /** Enables fs-verity for the file without signature. */
@@ -81,6 +102,9 @@ public abstract class VerityUtils {
     public static void setUpFsverity(int fd) throws IOException {
         int errno = enableFsverityForFdNative(fd);
         if (errno != 0) {
+            if (isUnsupportedErrno(errno)) {
+                markFsVerityUnsupported(errno);
+            }
             throw new IOException("Failed to enable fs-verity on FD(" + fd + "): "
                     + Os.strerror(errno));
         }
@@ -88,6 +112,9 @@ public abstract class VerityUtils {
 
     /** Returns whether the file has fs-verity enabled. */
     public static boolean hasFsverity(@NonNull String filePath) {
+        if (sFsVerityUnsupported) {
+            return false;
+        }
         int retval = statxForFsverityNative(filePath);
         if (retval < 0) {
             Slog.e(TAG, "Failed to check whether fs-verity is enabled, errno " + -retval + ": "

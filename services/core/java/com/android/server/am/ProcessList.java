@@ -1053,108 +1053,117 @@ public final class ProcessList implements ProcessStateController.ProcessLruUpdat
         return pidPackageMap;
     }
 
-    private void updateOomLevels(int displayWidth, int displayHeight, boolean write) {
-        // Scale buckets from avail memory: at 300MB we use the lowest values to
-        // 700MB or more for the top values.
-        float scaleMem = ((float) (mTotalMemMb - 350)) / (700 - 350);
-
-        // Scale buckets from screen size.
-        int minSize = 480 * 800;  //  384000
-        int maxSize = 1280 * 800; // 1024000  230400 870400  .264
-        float scaleDisp = ((float)(displayWidth * displayHeight) - minSize) / (maxSize - minSize);
-        if (false) {
-            Slog.i("XXXXXX", "scaleMem=" + scaleMem);
-            Slog.i("XXXXXX", "scaleDisp=" + scaleDisp + " dw=" + displayWidth
-                    + " dh=" + displayHeight);
-        }
-
-        float scale = scaleMem > scaleDisp ? scaleMem : scaleDisp;
-        if (scale < 0) scale = 0;
-        else if (scale > 1) scale = 1;
-        int minfree_adj = Resources.getSystem().getInteger(
-                com.android.internal.R.integer.config_lowMemoryKillerMinFreeKbytesAdjust);
-        int minfree_abs = Resources.getSystem().getInteger(
-                com.android.internal.R.integer.config_lowMemoryKillerMinFreeKbytesAbsolute);
-        if (false) {
-            Slog.i("XXXXXX", "minfree_adj=" + minfree_adj + " minfree_abs=" + minfree_abs);
-        }
-
-        final boolean is64bit = Build.SUPPORTED_64_BIT_ABIS.length > 0;
-
-        for (int i = 0; i < mOomAdj.length; i++) {
-            int low = mOomMinFreeLow[i];
-            int high = mOomMinFreeHigh[i];
-            if (is64bit) {
-                // Increase the high min-free levels for cached processes for 64-bit
-                if (i == 4) high = (high * 3) / 2;
-                else if (i == 5) high = (high * 7) / 4;
-            }
-            mOomMinFree[i] = (int)(low + ((high - low) * scale));
-        }
-
-        if (minfree_abs >= 0) {
-            for (int i = 0; i < mOomAdj.length; i++) {
-                mOomMinFree[i] = (int)((float)minfree_abs * mOomMinFree[i]
-                        / mOomMinFree[mOomAdj.length - 1]);
-            }
-        }
-
-        if (minfree_adj != 0) {
-            for (int i = 0; i < mOomAdj.length; i++) {
-                mOomMinFree[i] += (int)((float) minfree_adj * mOomMinFree[i]
-                        / mOomMinFree[mOomAdj.length - 1]);
-                if (mOomMinFree[i] < 0) {
-                    mOomMinFree[i] = 0;
-                }
-            }
-        }
-
+    private boolean applyCustomMinfreeLevels() {
         // Honor device-configured ro.lmk.minfree_levels (<pages>:<adj>,...) when present,
         // so both userspace lmkd and in-kernel lowmemorykiller receive the exact tuned table
         // via LMK_TARGET without post-boot overwrite races.
         final String customMinfreeLevels = SystemProperties.get("ro.lmk.minfree_levels", "");
-        if (!customMinfreeLevels.isEmpty()) {
-            final String[] pairs = customMinfreeLevels.split(",");
-            if (pairs.length == mOomAdj.length) {
-                final int[] parsedKb = new int[mOomAdj.length];
-                final int[] parsedAdj = new int[mOomAdj.length];
-                int prevPages = -1;
-                boolean valid = true;
-                for (int i = 0; i < pairs.length; i++) {
-                    final String[] kv = pairs[i].trim().split(":");
-                    if (kv.length != 2) {
-                        valid = false;
-                        break;
-                    }
-                    try {
-                        final int pages = Integer.parseInt(kv[0].trim());
-                        final int adj = Integer.parseInt(kv[1].trim());
-                        final long kb = ((long) pages * PAGE_SIZE) / 1024L;
-                        if (pages < 0 || kb > Integer.MAX_VALUE
-                                || (i > 0 && (pages < prevPages || adj <= parsedAdj[i - 1]))) {
-                            valid = false;
-                            break;
-                        }
-                        prevPages = pages;
-                        parsedKb[i] = (int) kb;
-                        parsedAdj[i] = adj;
-                    } catch (NumberFormatException e) {
-                        valid = false;
-                        break;
-                    }
-                }
-                if (valid) {
-                    for (int i = 0; i < mOomAdj.length; i++) {
-                        mOomMinFree[i] = parsedKb[i];
-                        mOomAdj[i] = parsedAdj[i];
-                    }
-                } else {
+        if (customMinfreeLevels.isEmpty()) {
+            return false;
+        }
+        final String[] pairs = customMinfreeLevels.split(",");
+        if (pairs.length != mOomAdj.length) {
+            Slog.w(TAG, "Ignoring ro.lmk.minfree_levels with wrong slot count: "
+                    + customMinfreeLevels);
+            return false;
+        }
+        final int[] parsedKb = new int[mOomAdj.length];
+        final int[] parsedAdj = new int[mOomAdj.length];
+        final long maxKb = Integer.MAX_VALUE / 1024;
+        int prevPages = -1;
+        for (int i = 0; i < pairs.length; i++) {
+            final String[] kv = pairs[i].trim().split(":");
+            if (kv.length != 2) {
+                Slog.w(TAG, "Ignoring malformed ro.lmk.minfree_levels: " + customMinfreeLevels);
+                return false;
+            }
+            try {
+                final int pages = Integer.parseInt(kv[0].trim());
+                final int adj = Integer.parseInt(kv[1].trim());
+                final long kb = ((long) pages * PAGE_SIZE) / 1024L;
+                if (pages < 0 || kb > maxKb || adj < 0 || adj > 1000
+                        || (i > 0 && (pages < prevPages || adj <= parsedAdj[i - 1]))) {
                     Slog.w(TAG, "Ignoring malformed ro.lmk.minfree_levels: "
                             + customMinfreeLevels);
+                    return false;
                 }
-            } else {
-                Slog.w(TAG, "Ignoring ro.lmk.minfree_levels with wrong slot count: "
-                        + customMinfreeLevels);
+                prevPages = pages;
+                parsedKb[i] = (int) kb;
+                parsedAdj[i] = adj;
+            } catch (NumberFormatException e) {
+                Slog.w(TAG, "Ignoring malformed ro.lmk.minfree_levels: " + customMinfreeLevels);
+                return false;
+            }
+        }
+        // Reject tables whose highest adj is <= 15 so the kernel's
+        // lowmem_autodetect_oom_adj_values() does not silently rescale them as legacy oom_adj.
+        if (parsedAdj[pairs.length - 1] <= 15) {
+            Slog.w(TAG, "Ignoring ro.lmk.minfree_levels with legacy oom_adj range: "
+                    + customMinfreeLevels);
+            return false;
+        }
+        for (int i = 0; i < mOomAdj.length; i++) {
+            mOomMinFree[i] = parsedKb[i];
+            mOomAdj[i] = parsedAdj[i];
+        }
+        return true;
+    }
+
+    private void updateOomLevels(int displayWidth, int displayHeight, boolean write) {
+        if (!applyCustomMinfreeLevels()) {
+            // Scale buckets from avail memory: at 300MB we use the lowest values to
+            // 700MB or more for the top values.
+            float scaleMem = ((float) (mTotalMemMb - 350)) / (700 - 350);
+
+            // Scale buckets from screen size.
+            int minSize = 480 * 800;  //  384000
+            int maxSize = 1280 * 800; // 1024000  230400 870400  .264
+            float scaleDisp = ((float)(displayWidth * displayHeight) - minSize) / (maxSize - minSize);
+            if (false) {
+                Slog.i("XXXXXX", "scaleMem=" + scaleMem);
+                Slog.i("XXXXXX", "scaleDisp=" + scaleDisp + " dw=" + displayWidth
+                        + " dh=" + displayHeight);
+            }
+
+            float scale = scaleMem > scaleDisp ? scaleMem : scaleDisp;
+            if (scale < 0) scale = 0;
+            else if (scale > 1) scale = 1;
+            int minfree_adj = Resources.getSystem().getInteger(
+                    com.android.internal.R.integer.config_lowMemoryKillerMinFreeKbytesAdjust);
+            int minfree_abs = Resources.getSystem().getInteger(
+                    com.android.internal.R.integer.config_lowMemoryKillerMinFreeKbytesAbsolute);
+            if (false) {
+                Slog.i("XXXXXX", "minfree_adj=" + minfree_adj + " minfree_abs=" + minfree_abs);
+            }
+
+            final boolean is64bit = Build.SUPPORTED_64_BIT_ABIS.length > 0;
+
+            for (int i = 0; i < mOomAdj.length; i++) {
+                int low = mOomMinFreeLow[i];
+                int high = mOomMinFreeHigh[i];
+                if (is64bit) {
+                    // Increase the high min-free levels for cached processes for 64-bit
+                    if (i == 4) high = (high * 3) / 2;
+                    else if (i == 5) high = (high * 7) / 4;
+                }
+                mOomMinFree[i] = (int)(low + ((high - low) * scale));
+            }
+
+            if (minfree_abs >= 0) {
+                for (int i = 0; i < mOomAdj.length; i++) {
+                    mOomMinFree[i] = (int)((float)minfree_abs * mOomMinFree[i]
+                            / mOomMinFree[mOomAdj.length - 1]);
+                }
+            }
+
+            if (minfree_adj != 0) {
+                for (int i = 0; i < mOomAdj.length; i++) {
+                    mOomMinFree[i] += (int)((float) minfree_adj * mOomMinFree[i]
+                            / mOomMinFree[mOomAdj.length - 1]);
+                    if (mOomMinFree[i] < 0) {
+                        mOomMinFree[i] = 0;
+                    }
+                }
             }
         }
 
@@ -1186,7 +1195,7 @@ public final class ProcessList implements ProcessStateController.ProcessLruUpdat
             ByteBuffer buf = ByteBuffer.allocate(4 * (2 * mOomAdj.length + 1));
             buf.putInt(LMK_TARGET);
             for (int i = 0; i < mOomAdj.length; i++) {
-                buf.putInt((mOomMinFree[i] * 1024)/PAGE_SIZE);
+                buf.putInt((int) (((long) mOomMinFree[i] * 1024L) / PAGE_SIZE));
                 buf.putInt(mOomAdj[i]);
             }
 
@@ -1596,10 +1605,10 @@ public final class ProcessList implements ProcessStateController.ProcessLruUpdat
     long getMemLevel(int adjustment) {
         for (int i = 0; i < mOomAdj.length; i++) {
             if (adjustment <= mOomAdj[i]) {
-                return mOomMinFree[i] * 1024;
+                return (long) mOomMinFree[i] * 1024L;
             }
         }
-        return mOomMinFree[mOomAdj.length - 1] * 1024;
+        return (long) mOomMinFree[mOomAdj.length - 1] * 1024L;
     }
 
     /**
@@ -1733,7 +1742,7 @@ public final class ProcessList implements ProcessStateController.ProcessLruUpdat
                 buf = ByteBuffer.allocate(4 * (2 * mOomAdj.length + 1));
                 buf.putInt(LMK_TARGET);
                 for (int i = 0; i < mOomAdj.length; i++) {
-                    buf.putInt((mOomMinFree[i] * 1024)/PAGE_SIZE);
+                    buf.putInt((int) (((long) mOomMinFree[i] * 1024L) / PAGE_SIZE));
                     buf.putInt(mOomAdj[i]);
                 }
                 ostream.write(buf.array(), 0, buf.position());

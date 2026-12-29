@@ -1873,10 +1873,6 @@ class TaskFragment extends WindowContainer<WindowContainer> {
             mTaskSupervisor.startSpecificActivity(next, true, true);
         }
 
-        if (AxSandboxService.get().checkLockApp(prev, next)) {
-            return true;
-        }
-
         return true;
     }
 

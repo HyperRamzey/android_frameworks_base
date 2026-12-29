@@ -51,6 +51,7 @@ constructor(
 
     var currentState = State.IDLE
         private set(value) {
+            if (field == value) return
             val swipedLoggingKey =
                 currentMagneticListeners.swipedListener()?.getRowLoggingKey().toString()
             if (swipedLoggingKey == "null") {

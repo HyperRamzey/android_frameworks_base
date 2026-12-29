@@ -167,6 +167,7 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
@@ -11758,6 +11759,9 @@ public class BatteryStatsImpl extends BatteryStats {
     @GuardedBy("mModemNetworkLock")
     private NetworkStats mLastModemNetworkStats;
 
+    private static final AtomicBoolean sLoggedNoMobileStats = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedNoWifiStats = new AtomicBoolean(false);
+
     @VisibleForTesting
     protected NetworkStats readMobileNetworkStatsLocked(
             @NonNull NetworkStatsManager networkStatsManager) {
@@ -11767,8 +11771,14 @@ public class BatteryStatsImpl extends BatteryStats {
             // Old vendor kernels (e.g. 4.4) have no pinned BPF maps; the
             // stats service may report no data. Battery stats must not
             // crash system_server over a stats read.
-            Slog.w(TAG, "no mobile network stats (old kernel?): " + e);
-            return new NetworkStats(SystemClock.elapsedRealtime(), 0);
+            if (sLoggedNoMobileStats.compareAndSet(false, true)) {
+                Slog.w(TAG, "no mobile network stats (old kernel?): " + e);
+            }
+            synchronized (mModemNetworkLock) {
+                return mLastModemNetworkStats != null
+                        ? mLastModemNetworkStats
+                        : new NetworkStats(SystemClock.elapsedRealtime(), 0);
+            }
         }
     }
 
@@ -11779,8 +11789,14 @@ public class BatteryStatsImpl extends BatteryStats {
             return networkStatsManager.getWifiUidStats();
         } catch (IllegalStateException e) {
             // See readMobileNetworkStatsLocked.
-            Slog.w(TAG, "no wifi network stats (old kernel?): " + e);
-            return new NetworkStats(SystemClock.elapsedRealtime(), 0);
+            if (sLoggedNoWifiStats.compareAndSet(false, true)) {
+                Slog.w(TAG, "no wifi network stats (old kernel?): " + e);
+            }
+            synchronized (mWifiNetworkLock) {
+                return mLastWifiNetworkStats != null
+                        ? mLastWifiNetworkStats
+                        : new NetworkStats(SystemClock.elapsedRealtime(), 0);
+            }
         }
     }
 

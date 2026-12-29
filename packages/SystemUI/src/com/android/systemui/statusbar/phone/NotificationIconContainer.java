@@ -19,7 +19,10 @@ import static com.android.systemui.Flags.physicalNotificationMovement;
 import static com.android.systemui.statusbar.phone.HeadsUpAppearanceController.CONTENT_FADE_DELAY;
 import static com.android.systemui.statusbar.phone.HeadsUpAppearanceController.CONTENT_FADE_DURATION;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
 import android.graphics.Canvas;
@@ -28,7 +31,6 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.Icon;
 import android.os.Handler;
-import android.os.Looper;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.AttributeSet;
@@ -171,11 +173,19 @@ public class NotificationIconContainer extends ViewGroup {
     @Nullable private Runnable mIsolatedIconAnimationEndRunnable;
     private boolean mUseIncreasedIconScale;
     private boolean mNewIconStyle;
+    private boolean mReceiversRegistered;
     private final ContentObserver mColoredIconsObserver =
-            new ContentObserver(new Handler(Looper.getMainLooper())) {
+            new ContentObserver(Handler.getMain()) {
                 @Override
                 public void onChange(boolean selfChange) {
-                    updateNewIconStyle();
+                    updateNewIconStyle(true);
+                }
+            };
+    private final BroadcastReceiver mUserSwitchedReceiver =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    updateNewIconStyle(true);
                 }
             };
 
@@ -185,23 +195,51 @@ public class NotificationIconContainer extends ViewGroup {
         setWillNotDraw(!(DEBUG || DEBUG_OVERFLOW));
     }
 
-    private void updateNewIconStyle() {
-        mNewIconStyle = Settings.System.getIntForUser(getContext().getContentResolver(),
+    private void updateNewIconStyle(boolean apply) {
+        final boolean newStyle = Settings.System.getIntForUser(getContext().getContentResolver(),
                 Settings.System.STATUSBAR_COLORED_ICONS, 0, UserHandle.USER_CURRENT) == 1;
+        if (newStyle == mNewIconStyle) {
+            return;
+        }
+        mNewIconStyle = newStyle;
+        if (apply && isAttachedToWindow()) {
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child instanceof StatusBarIconView) {
+                    ((StatusBarIconView) child).setIconStyle(mNewIconStyle);
+                }
+            }
+            resetViewStates();
+            calculateIconXTranslations();
+            applyIconStates();
+        }
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        updateNewIconStyle();
-        getContext().getContentResolver().registerContentObserver(
-                Settings.System.getUriFor(Settings.System.STATUSBAR_COLORED_ICONS),
-                false, mColoredIconsObserver, UserHandle.USER_ALL);
+        updateNewIconStyle(false);
+        if (!mReceiversRegistered) {
+            getContext().getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.STATUSBAR_COLORED_ICONS),
+                    false, mColoredIconsObserver, UserHandle.USER_ALL);
+            getContext().registerReceiverForAllUsers(
+                    mUserSwitchedReceiver,
+                    new IntentFilter(Intent.ACTION_USER_SWITCHED),
+                    null,
+                    Handler.getMain(),
+                    Context.RECEIVER_NOT_EXPORTED);
+            mReceiversRegistered = true;
+        }
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        getContext().getContentResolver().unregisterContentObserver(mColoredIconsObserver);
+        if (mReceiversRegistered) {
+            getContext().getContentResolver().unregisterContentObserver(mColoredIconsObserver);
+            getContext().unregisterReceiver(mUserSwitchedReceiver);
+            mReceiversRegistered = false;
+        }
         super.onDetachedFromWindow();
     }
 
@@ -216,7 +254,6 @@ public class NotificationIconContainer extends ViewGroup {
                 com.android.internal.R.attr.textColorPrimary).getDefaultColor();
         mThemedTextColorPrimaryInverse = Utils.getColorAttr(themedContext,
                 com.android.internal.R.attr.textColorPrimaryInverse).getDefaultColor();
-        updateNewIconStyle();
     }
 
     @Override

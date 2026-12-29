@@ -412,14 +412,17 @@ public class GnssNative {
     private AGpsCallbacks mAGpsCallbacks;
     private NotificationCallbacks mNotificationCallbacks;
 
-    private boolean mRegistered;
+    private final Object mHalInitLock = new Object();
+    private final CountDownLatch mHalInitLatch = new CountDownLatch(1);
+
+    private volatile boolean mRegistered;
 
     private volatile boolean mItarSpeedLimitExceeded;
 
-    private GnssCapabilities mCapabilities = new GnssCapabilities.Builder().build();
-    private @GnssCapabilities.TopHalCapabilityFlags int mTopFlags;
-    private int mHardwareYear = 0;
-    private @Nullable String mHardwareModelName = null;
+    private volatile GnssCapabilities mCapabilities = new GnssCapabilities.Builder().build();
+    private volatile @GnssCapabilities.TopHalCapabilityFlags int mTopFlags;
+    private volatile int mHardwareYear = 0;
+    private volatile @Nullable String mHardwareModelName = null;
     private long mStartRealtimeMs = 0;
     private boolean mHasFirstFix = false;
 
@@ -544,11 +547,20 @@ public class GnssNative {
         Preconditions.checkState(!mRegistered);
         mRegistered = true;
 
-        mTopFlags = 0;
-        mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ false);
-
         initExecutor.execute(() -> {
-            initializeChipset();
+            synchronized (mHalInitLock) {
+                mTopFlags = 0;
+                try {
+                    mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ false);
+                } finally {
+                    // Release awaitHalInitialized() as soon as native handles are published,
+                    // BEFORE initializeChipsetLocked() registers synchronous HIDL callbacks
+                    // (e.g. IAGnssRilCallback::{requestSetIdCb,requestRefLocCb}) that call back
+                    // into GnssNative on the incoming Binder thread.
+                    mHalInitLatch.countDown();
+                }
+                initializeChipsetLocked();
+            }
             Log.i(TAG, "gnss hal started");
 
             for (int i = 0; i < mBaseCallbacks.length; i++) {
@@ -557,7 +569,20 @@ public class GnssNative {
         });
     }
 
-    private void initializeChipset() {
+    private void awaitHalInitialized() {
+        Preconditions.checkState(mRegistered);
+        if (mHalInitLatch.getCount() == 0) {
+            return;
+        }
+        try {
+            mHalInitLatch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @GuardedBy("mHalInitLock")
+    private void initializeChipsetLocked() {
         // gnss chipset appears to require an init/cleanup cycle on startup in order to properly
         // initialize - undocumented and no idea why this is the case
         if (mGnssHal.init()) {
@@ -577,8 +602,10 @@ public class GnssNative {
      * allowed by settings.
      */
     public boolean init() {
-        Preconditions.checkState(mRegistered);
-        return mGnssHal.init();
+        awaitHalInitialized();
+        synchronized (mHalInitLock) {
+            return mGnssHal.init();
+        }
     }
 
     /**
@@ -586,8 +613,10 @@ public class GnssNative {
      * allowed by settings.
      */
     public void cleanup() {
-        Preconditions.checkState(mRegistered);
-        mGnssHal.cleanup();
+        awaitHalInitialized();
+        synchronized (mHalInitLock) {
+            mGnssHal.cleanup();
+        }
     }
 
     /**
@@ -630,7 +659,7 @@ public class GnssNative {
      * Starts the GNSS HAL.
      */
     public boolean start() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mStartRealtimeMs = SystemClock.elapsedRealtime();
         mHasFirstFix = false;
         return mGnssHal.start();
@@ -640,7 +669,7 @@ public class GnssNative {
      * Stops the GNSS HAL.
      */
     public boolean stop() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stop();
     }
 
@@ -650,7 +679,7 @@ public class GnssNative {
     public boolean setPositionMode(@GnssPositionMode int mode,
             @GnssPositionRecurrence int recurrence, int minInterval, int preferredAccuracy,
             int preferredTime, boolean lowPowerMode) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.setPositionMode(mode, recurrence, minInterval, preferredAccuracy,
                 preferredTime, lowPowerMode);
     }
@@ -659,7 +688,7 @@ public class GnssNative {
      * Returns a debug string from the GNSS HAL.
      */
     public String getInternalState() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.getInternalState();
     }
 
@@ -667,7 +696,7 @@ public class GnssNative {
      * Deletes any aiding data specified by the given flags.
      */
     public void deleteAidingData(@GnssAidingTypeFlags int flags) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.deleteAidingData(flags);
     }
 
@@ -676,7 +705,7 @@ public class GnssNative {
      * buffer.
      */
     public int readNmea(byte[] buffer, int bufferSize) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.readNmea(buffer, bufferSize);
     }
 
@@ -684,7 +713,7 @@ public class GnssNative {
      * Injects location information into the GNSS HAL.
      */
     public void injectLocation(Location location) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         if (location.hasAccuracy()) {
 
             int gnssLocationFlags = GNSS_LOCATION_HAS_LAT_LONG
@@ -725,7 +754,7 @@ public class GnssNative {
      * Injects a location into the GNSS HAL in response to a HAL request for location.
      */
     public void injectBestLocation(Location location) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
 
         int gnssLocationFlags = GNSS_LOCATION_HAS_LAT_LONG
                 | (location.hasAltitude() ? GNSS_LOCATION_HAS_ALTITUDE : 0)
@@ -764,7 +793,7 @@ public class GnssNative {
      * Injects time information into the GNSS HAL.
      */
     public void injectTime(long time, long timeReference, int uncertainty) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.injectTime(time, timeReference, uncertainty);
     }
 
@@ -772,7 +801,7 @@ public class GnssNative {
      * Returns true if navigation message collection is supported.
      */
     public boolean isNavigationMessageCollectionSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isNavigationMessageCollectionSupported();
     }
 
@@ -780,7 +809,7 @@ public class GnssNative {
      * Starts navigation message collection.
      */
     public boolean startNavigationMessageCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startNavigationMessageCollection();
     }
 
@@ -788,7 +817,7 @@ public class GnssNative {
      * Stops navigation message collection.
      */
     public boolean stopNavigationMessageCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stopNavigationMessageCollection();
     }
 
@@ -796,7 +825,7 @@ public class GnssNative {
      * Returns true if antenna info is supported.
      */
     public boolean isAntennaInfoSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isAntennaInfoSupported();
     }
 
@@ -804,7 +833,7 @@ public class GnssNative {
      * Starts antenna info listening.
      */
     public boolean startAntennaInfoListening() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startAntennaInfoListening();
     }
 
@@ -812,7 +841,7 @@ public class GnssNative {
      * Stops antenna info listening.
      */
     public boolean stopAntennaInfoListening() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stopAntennaInfoListening();
     }
 
@@ -820,7 +849,7 @@ public class GnssNative {
      * Returns true if measurement collection is supported.
      */
     public boolean isMeasurementSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isMeasurementSupported();
     }
 
@@ -829,7 +858,7 @@ public class GnssNative {
      */
     public boolean startMeasurementCollection(boolean enableFullTracking,
             boolean enableCorrVecOutputs, int intervalMillis) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startMeasurementCollection(enableFullTracking, enableCorrVecOutputs,
                 intervalMillis);
     }
@@ -838,7 +867,7 @@ public class GnssNative {
      * Stops measurement collection.
      */
     public boolean stopMeasurementCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stopMeasurementCollection();
     }
 
@@ -846,7 +875,7 @@ public class GnssNative {
      * Starts sv status collection.
      */
     public boolean startSvStatusCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startSvStatusCollection();
     }
 
@@ -854,7 +883,7 @@ public class GnssNative {
      * Stops sv status collection.
      */
     public boolean stopSvStatusCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stopSvStatusCollection();
     }
 
@@ -862,7 +891,7 @@ public class GnssNative {
      * Starts NMEA message collection.
      */
     public boolean startNmeaMessageCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startNmeaMessageCollection();
     }
 
@@ -870,7 +899,7 @@ public class GnssNative {
      * Stops NMEA message collection.
      */
     public boolean stopNmeaMessageCollection() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.stopNmeaMessageCollection();
     }
 
@@ -878,7 +907,7 @@ public class GnssNative {
      * Returns true if measurement corrections are supported.
      */
     public boolean isMeasurementCorrectionsSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isMeasurementCorrectionsSupported();
     }
 
@@ -886,7 +915,7 @@ public class GnssNative {
      * Injects measurement corrections into the GNSS HAL.
      */
     public boolean injectMeasurementCorrections(GnssMeasurementCorrections corrections) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.injectMeasurementCorrections(corrections);
     }
 
@@ -894,7 +923,7 @@ public class GnssNative {
      * Initialize batching.
      */
     public boolean initBatching() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.initBatching();
     }
 
@@ -902,7 +931,7 @@ public class GnssNative {
      * Cleanup batching.
      */
     public void cleanupBatching() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.cleanupBatching();
     }
 
@@ -911,7 +940,7 @@ public class GnssNative {
      */
     public boolean startBatch(long periodNanos, float minUpdateDistanceMeters,
             boolean wakeOnFifoFull) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.startBatch(periodNanos, minUpdateDistanceMeters, wakeOnFifoFull);
     }
 
@@ -919,7 +948,7 @@ public class GnssNative {
      * Flush batching.
      */
     public void flushBatch() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.flushBatch();
     }
 
@@ -927,7 +956,7 @@ public class GnssNative {
      * Stop batching.
      */
     public void stopBatch() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.stopBatch();
     }
 
@@ -935,7 +964,7 @@ public class GnssNative {
      * Get current batching size.
      */
     public int getBatchSize() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.getBatchSize();
     }
 
@@ -943,7 +972,7 @@ public class GnssNative {
      * Check if GNSS geofencing is supported.
      */
     public boolean isGeofencingSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isGeofencingSupported();
     }
 
@@ -953,7 +982,7 @@ public class GnssNative {
     public boolean addGeofence(int geofenceId, double latitude, double longitude, double radius,
             int lastTransition, int monitorTransitions, int notificationResponsiveness,
             int unknownTimer) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.addGeofence(geofenceId, latitude, longitude, radius, lastTransition,
                 monitorTransitions, notificationResponsiveness, unknownTimer);
     }
@@ -962,7 +991,7 @@ public class GnssNative {
      * Resume geofence.
      */
     public boolean resumeGeofence(int geofenceId, int monitorTransitions) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.resumeGeofence(geofenceId, monitorTransitions);
     }
 
@@ -970,7 +999,7 @@ public class GnssNative {
      * Pause geofence.
      */
     public boolean pauseGeofence(int geofenceId) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.pauseGeofence(geofenceId);
     }
 
@@ -978,7 +1007,7 @@ public class GnssNative {
      * Remove geofence.
      */
     public boolean removeGeofence(int geofenceId) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.removeGeofence(geofenceId);
     }
 
@@ -986,7 +1015,7 @@ public class GnssNative {
      * Returns true if visibility control is supported.
      */
     public boolean isGnssVisibilityControlSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isGnssVisibilityControlSupported();
     }
 
@@ -1000,7 +1029,7 @@ public class GnssNative {
     public void requestPowerStats(
             @NonNull @CallbackExecutor Executor executor,
             @NonNull PowerStatsCallback callback) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         synchronized (mPowerStatsLock) {
             mPendingPowerStatsCallbacks.add(powerStats -> {
                 Binder.withCleanCallingIdentity(
@@ -1041,7 +1070,7 @@ public class GnssNative {
      * Sets AGPS server information.
      */
     public void setAgpsServer(int type, String hostname, int port) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.setAgpsServer(type, hostname, port);
     }
 
@@ -1049,7 +1078,7 @@ public class GnssNative {
      * Sets AGPS set id.
      */
     public void setAgpsSetId(@AgpsSetIdType int type, String setId) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.setAgpsSetId(type, setId);
     }
 
@@ -1058,7 +1087,7 @@ public class GnssNative {
      */
     public void setAgpsReferenceLocationCellId(@AgpsReferenceLocationType int type, int mcc,
             int mnc, int lac, long cid, int tac, int pcid, int arfcn) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.setAgpsReferenceLocationCellId(type, mcc, mnc, lac, cid, tac, pcid, arfcn);
     }
 
@@ -1066,7 +1095,7 @@ public class GnssNative {
      * Returns true if Predicted Satellite Data Service APIs are supported.
      */
     public boolean isPsdsSupported() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         return mGnssHal.isPsdsSupported();
     }
 
@@ -1074,7 +1103,7 @@ public class GnssNative {
      * Injects Predicited Satellite Data Service data into the GNSS HAL.
      */
     public void injectPsdsData(byte[] data, int length, int psdsType) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.injectPsdsData(data, length, psdsType);
     }
 
@@ -1082,7 +1111,7 @@ public class GnssNative {
      * Injects NI SUPL message data into the GNSS HAL.
      */
     public void injectNiSuplMessageData(byte[] data, int length, int slotIndex) {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.injectNiSuplMessageData(data, length, slotIndex);
     }
 
@@ -1093,7 +1122,7 @@ public class GnssNative {
         if (!Flags.gnssAssistanceInterfaceJni()) {
             return;
         }
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
         mGnssHal.injectGnssAssistance(assistance);
     }
 
@@ -1109,11 +1138,13 @@ public class GnssNative {
 
     @VisibleForTesting
     void restartHal() {
-        Preconditions.checkState(mRegistered);
+        awaitHalInitialized();
 
-        mTopFlags = 0;
-        mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ true);
-        initializeChipset();
+        synchronized (mHalInitLock) {
+            mTopFlags = 0;
+            mGnssHal.initOnce(GnssNative.this, /*reinitializeGnssServiceHandle=*/ true);
+            initializeChipsetLocked();
+        }
 
         Log.e(TAG, "gnss hal restarted");
 

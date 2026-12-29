@@ -49,7 +49,7 @@ public class ScreenDecorationsUtils {
         final Display display = context.getDisplayNoVerify();
         // The radius is only valid for internal displays, since the corner radius of external or
         // virtual displays is not known when window corners are configured or are not supported.
-        if (display.getType() != Display.TYPE_INTERNAL) {
+        if (display == null || display.getType() != Display.TYPE_INTERNAL) {
             return 0f;
         }
         final String displayUniqueId = display.getUniqueId();
@@ -69,7 +69,7 @@ public class ScreenDecorationsUtils {
         }
 
         // If the physical pixels are scaled, apply it here
-        float scale = getPhysicalPixelDisplaySizeRatio(context);
+        float scale = getPhysicalPixelDisplaySizeRatio(display);
         if (scale != 1f) {
             topRadius = topRadius * scale;
             bottomRadius = bottomRadius * scale;
@@ -83,7 +83,10 @@ public class ScreenDecorationsUtils {
     static float getPhysicalPixelDisplaySizeRatio(Context context) {
         // Same as getWindowCornerRadius(): callers may pass a non-UI context.
         // Backported from Shaheddan/android_device_samsung_exynos7885-common@b0efcffd.
-        final Display display = context.getDisplayNoVerify();
+        return getPhysicalPixelDisplaySizeRatio(context.getDisplayNoVerify());
+    }
+
+    private static float getPhysicalPixelDisplaySizeRatio(Display display) {
         if (display == null) {
             return 1f;
         }

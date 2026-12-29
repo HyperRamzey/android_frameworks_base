@@ -99,10 +99,10 @@ public class GnssManagerService implements GnssNative.GnssAssistanceCallbacks {
         mGeofenceHalModule = new GnssGeofenceHalModule(mGnssNative);
         mCapabilitiesHalModule = new GnssCapabilitiesHalModule(mGnssNative);
 
-        // Allow gnss access to begin - we must assume that callbacks can start immediately. The
-        // blocking chipset initialization is dispatched to the foreground thread, which is also
-        // where the GNSS provider dispatches its start requests, so a slow vendor HAL service can
-        // never block the system server main thread.
+        // Allow gnss access to begin - we must assume that callbacks can start immediately. Both
+        // initOnce() and the blocking chipset initialization are dispatched to the foreground
+        // thread, which is also where the GNSS provider dispatches its start requests, so a slow
+        // vendor HAL service can never block the system server main thread.
         mGnssNative.register(FgThread.getExecutor());
     }
 

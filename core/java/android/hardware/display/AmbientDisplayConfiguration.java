@@ -325,7 +325,7 @@ public class AmbientDisplayConfiguration {
         // i.e. a device that never suspends while "off" (device_samsung_a30s#13).
         // Behaviour is unchanged on every device where AOD is actually available, since
         // alwaysOnAvailable() is true there.
-        if (!alwaysOnAvailable()) {
+        if (!alwaysOnAvailable() || accessibilityInversionEnabled(user)) {
             return false;
         }
         if (alwaysOnChargingEnabledSetting(user)) {
